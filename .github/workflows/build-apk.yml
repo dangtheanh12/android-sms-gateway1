@@ -1,6 +1,26 @@
+
 name: Build APK
 
 on:
+  workflow_dispatch:
+    inputs:
+      version-name:
+        description: "Version name"
+        required: true
+        default: "1.0.1"
+        type: string
+
+      build-type:
+        description: "Build variant"
+        required: true
+        default: release
+        type: choice
+        options:
+          - debug
+          - debugInsecure
+          - release
+          - insecure
+
   workflow_call:
     inputs:
       version-name:
@@ -21,74 +41,104 @@ on:
       signing-store-password:
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-      - name: Setup JAVA 17
-        uses: actions/setup-java@v3
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
-          java-version: 17
+          distribution: temurin
+          java-version: '17'
 
-      - name: Cache Gradle and wrapper
-        uses: actions/cache@v3
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Grant execute permission
+        run: chmod +x gradlew
 
       - name: Setup Google Services
-        run: echo ${{ secrets.google-services-json }} | base64 --decode > ./app/google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.google-services-json }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+          elif [ -f app/google-services.json ]; then
+            echo "Using existing google-services.json"
+          else
+            echo "Missing Google Services configuration"
+            exit 1
+          fi
 
       - name: Set App Version
+        env:
+          VERSION_NAME: ${{ inputs.version-name || '1.0.1' }}
         run: |
-          export VERSION_NAME='${{ inputs.version-name }}'
-          sed -i "s/versionName.*/versionName \"${VERSION_NAME#v}\"/" app/build.gradle
-          sed -i "s/versionCode.*/versionCode $(( ($(date +%s) - $(date -d "2022-06-15" +%s)) / 86400 ))/" app/build.gradle
+          VERSION="${VERSION_NAME#v}"
+          VERSION_CODE=$(( ($(date +%s) - $(date -d "2022-06-15" +%s)) / 86400 ))
 
-      - name: Test
+          sed -i "s/versionName.*/versionName \"$VERSION\"/" app/build.gradle
+          sed -i "s/versionCode.*/versionCode $VERSION_CODE/" app/build.gradle
+
+      - name: Run Tests
         run: ./gradlew test
 
-      #1
       - name: Decode Keystore
+        if: ${{ (inputs.build-type || 'release') == 'release' || (inputs.build-type || 'release') == 'insecure' }}
         env:
           ENCODED_STRING: ${{ secrets.signing-key-store-base64 }}
-          SIGNING_KEY_STORE_PATH: app/keystore.jks
-
         run: |
-          echo $ENCODED_STRING > keystore-b64.txt
-          base64 -d keystore-b64.txt > $SIGNING_KEY_STORE_PATH
+          if [ -z "$ENCODED_STRING" ]; then
+            echo "Missing signing-key-store-base64 secret"
+            exit 1
+          fi
 
-      #2
-      - name: Build ${{ inputs.build-type }} apk
+          echo "$ENCODED_STRING" | base64 --decode > app/keystore.jks
+
+      - name: Build APK
+        env:
+          SIGNING_KEY_STORE_PATH: ${{ (inputs.build-type || 'release') == 'release' && 'app/keystore.jks' || (inputs.build-type || 'release') == 'insecure' && 'app/keystore.jks' || '' }}
+          SIGNING_KEY_ALIAS: ${{ secrets.signing-key-alias }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.signing-key-password }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.signing-store-password }}
+          TARGET: ${{ inputs.build-type || 'release' }}
+        run: |
+          ./gradlew "assemble${TARGET^}"
+
+      - name: Build AAB
+        if: ${{ (inputs.build-type || 'release') == 'release' }}
         env:
           SIGNING_KEY_STORE_PATH: app/keystore.jks
           SIGNING_KEY_ALIAS: ${{ secrets.signing-key-alias }}
           SIGNING_KEY_PASSWORD: ${{ secrets.signing-key-password }}
           SIGNING_STORE_PASSWORD: ${{ secrets.signing-store-password }}
-          TARGET: ${{ inputs.build-type }}
-        run: ./gradlew assemble${TARGET^}
+          TARGET: ${{ inputs.build-type || 'release' }}
+        run: |
+          ./gradlew "bundle${TARGET^}"
 
-      - name: Build ${{ inputs.build-type }} bundle
-        env:
-          SIGNING_KEY_STORE_PATH: app/keystore.jks
-          SIGNING_KEY_ALIAS: ${{ secrets.signing-key-alias }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.signing-key-password }}
-          SIGNING_STORE_PASSWORD: ${{ secrets.signing-store-password }}
-          TARGET: ${{ inputs.build-type }}
-        run: ./gradlew bundle${TARGET^}
-      #3
-      - name: Upload ${{ inputs.build-type }} Build to Artifacts
+      - name: Upload APK and AAB
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.build-type }}-artifacts
+          name: ${{ inputs.build-type || 'release' }}-artifacts
           path: |
-            app/build/outputs/apk/${{ inputs.build-type }}/
-            app/build/outputs/bundle/${{ inputs.build-type }}/
+            app/build/outputs/apk/${{ inputs.build-type || 'release' }}/
+            app/build/outputs/bundle/${{ inputs.build-type || 'release' }}/
+          if-no-files-found: error
+          retention-days: 14
