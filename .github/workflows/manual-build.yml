@@ -1,0 +1,30 @@
+
+name: Manual Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version-name:
+        description: "App version"
+        required: true
+        default: "1.0.0"
+        type: string
+
+      build-type:
+        description: "Build type"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-apk.yml
+
+    with:
+      version-name: ${{ inputs.version-name }}
+      build-type: ${{ inputs.build-type }}
+
+    secrets: inherit
