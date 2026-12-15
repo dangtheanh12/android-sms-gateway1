@@ -30,15 +30,15 @@ on:
         required: true
         type: string
     secrets:
-      google-services-json:
+      GOOGLE_SERVICES_JSON:
         required: true
-      signing-key-store-base64:
+      SIGNING_KEY_STORE_BASE64:
         required: true
-      signing-key-alias:
+      SIGNING_KEY_ALIAS:
         required: true
-      signing-key-password:
+      SIGNING_KEY_PASSWORD:
         required: true
-      signing-store-password:
+      SIGNING_STORE_PASSWORD:
         required: true
 
 jobs:
@@ -61,9 +61,7 @@ jobs:
         run: |
           echo "ANDROID_HOME: $ANDROID_HOME"
           echo "ANDROID_SDK_ROOT: $ANDROID_SDK_ROOT"
-          echo "Java version:"
           java -version
-          echo "Android SDK:"
           ls -la "$ANDROID_HOME"
 
       - name: Cache Gradle
@@ -78,11 +76,22 @@ jobs:
 
       - name: Setup Google Services
         env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.google-services-json }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "ERROR: Missing GOOGLE_SERVICES_JSON"
+            exit 1
           fi
+
+          mkdir -p app
+          echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+
+          if [ ! -s app/google-services.json ]; then
+            echo "ERROR: google-services.json is empty"
+            exit 1
+          fi
+
+          echo "Google Services configuration created."
 
       - name: Set App Version
         env:
@@ -90,6 +99,7 @@ jobs:
         run: |
           VERSION="${VERSION_NAME#v}"
           sed -i "s/versionName.*/versionName \"$VERSION\"/" app/build.gradle
+
           VERSION_CODE=$(( ($(date +%s) - $(date -d "2022-06-15" +%s)) / 86400 ))
           sed -i "s/versionCode.*/versionCode $VERSION_CODE/" app/build.gradle
 
@@ -99,21 +109,36 @@ jobs:
       - name: Decode Keystore
         if: ${{ inputs.build-type == 'release' || inputs.build-type == 'insecure' }}
         env:
-          ENCODED_STRING: ${{ secrets.signing-key-store-base64 }}
+          ENCODED_STRING: ${{ secrets.SIGNING_KEY_STORE_BASE64 }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
         run: |
-          if [ -n "$ENCODED_STRING" ]; then
-            echo "$ENCODED_STRING" | base64 --decode > app/keystore.jks
-          else
-            echo "Missing signing keystore secret"
+          if [ -z "$ENCODED_STRING" ]; then
+            echo "ERROR: Missing SIGNING_KEY_STORE_BASE64"
             exit 1
           fi
+
+          if [ -z "$SIGNING_KEY_ALIAS" ] || [ -z "$SIGNING_KEY_PASSWORD" ] || [ -z "$SIGNING_STORE_PASSWORD" ]; then
+            echo "ERROR: Missing signing credentials"
+            exit 1
+          fi
+
+          echo "$ENCODED_STRING" | base64 --decode > app/keystore.jks
+
+          if [ ! -s app/keystore.jks ]; then
+            echo "ERROR: Keystore is empty"
+            exit 1
+          fi
+
+          echo "Keystore decoded successfully."
 
       - name: Build APK
         env:
           SIGNING_KEY_STORE_PATH: app/keystore.jks
-          SIGNING_KEY_ALIAS: ${{ secrets.signing-key-alias }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.signing-key-password }}
-          SIGNING_STORE_PASSWORD: ${{ secrets.signing-store-password }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           TARGET: ${{ inputs.build-type }}
         run: |
           ./gradlew "assemble${TARGET^}"
@@ -122,9 +147,9 @@ jobs:
         if: ${{ inputs.build-type == 'release' }}
         env:
           SIGNING_KEY_STORE_PATH: app/keystore.jks
-          SIGNING_KEY_ALIAS: ${{ secrets.signing-key-alias }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.signing-key-password }}
-          SIGNING_STORE_PASSWORD: ${{ secrets.signing-store-password }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           TARGET: ${{ inputs.build-type }}
         run: |
           ./gradlew "bundle${TARGET^}"
