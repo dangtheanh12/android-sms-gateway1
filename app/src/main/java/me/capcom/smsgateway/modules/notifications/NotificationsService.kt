@@ -57,6 +57,12 @@ class NotificationsService(
     }
 
     fun notify(context: Context, id: Int, contentText: String) {
+        // Guidance/hint notifications ("restart the app to apply changes",
+        // "review your webhooks") are intentionally not shown.
+        if (id in SUPPRESSED_NOTIFICATION_IDS) {
+            return
+        }
+
         notificationManager.notify(id, makeNotification(context, id, contentText))
     }
 
@@ -95,5 +101,10 @@ class NotificationsService(
         const val NOTIFICATION_ID_SMS_RECEIVED_WEBHOOK = 6
         const val NOTIFICATION_ID_REALTIME_EVENTS = 7
         const val NOTIFICATION_ID_INBOX_WORKER = 8
+
+        private val SUPPRESSED_NOTIFICATION_IDS = setOf(
+            NOTIFICATION_ID_SETTINGS_CHANGED,
+            NOTIFICATION_ID_SMS_RECEIVED_WEBHOOK,
+        )
     }
 }
